@@ -1321,7 +1321,13 @@ function saveLocal(){
 function setSync(t){ syncTxt = t; var el = $('#sync'); if(el) el.textContent = t; }
 
 function scheduleSave(){
-  if(!HAS_GAS){ setSync(t2('محفوظ على الجهاز','Saved on this device')); clearTimeout(G_SAVE_TIMER); if(G_TOKEN){ G_SAVE_TIMER = setTimeout(driveSaveNow, 2500); } return; }
+  if(!HAS_GAS){
+    clearTimeout(G_SAVE_TIMER);
+    if(gSignedIn()){
+      G_PENDING = true; setSync(t2('بيحفظ…','Saving…')); G_SAVE_TIMER = setTimeout(function(){ driveSaveNow(); }, 1200); }
+    else { setSync(gFlagOn() ? t2('محتاج تسجيل دخول','Needs sign-in') : t2('محفوظ على الجهاز','Saved on this device')); }
+    return;
+  }
   clearTimeout(saveTimer);
   setSync('بيحفظ…');
   saveTimer = setTimeout(push, 1200);
@@ -1764,9 +1770,12 @@ function viewSettings(){
 
   out += '<section class="card"><div class="card-h"><span class="bar"></span><h2>البيانات</h2></div>';
   out += '<div class="hint">'+t2('الداتا محفوظة على الجهاز ده. سجّل دخول بجوجل عشان تحفظ نسخة على Drive وترجعها وقت ما تحب.','Data is saved on this device. Sign in with Google to save a copy to Drive and restore it anytime.')+'</div>';
-  out += '<button class="btn ghost" data-act="gsignin">'+(G_TOKEN ? t2('مسجل دخول ✓','Signed in ✓') : t2('سجّل دخول بجوجل','Sign in with Google'))+'</button>';
+  out += '<div class="hint" id="sync" style="font-size:12px">'+esc(syncTxt||'')+'</div>';
+  out += '<button class="btn ghost" data-act="gsignin">'+(gSignedIn() ? t2('مسجل دخول ✓','Signed in ✓') : t2('سجّل دخول بجوجل','Sign in with Google'))+'</button>';
   out += '<button class="btn ghost" data-act="gsave2">'+t2('احفظ على Drive','Save to Drive')+'</button>';
   out += '<button class="btn ghost" data-act="grestore">'+t2('رجّع من Drive','Restore from Drive')+'</button>';
+  if(gSignedIn()) out += '<button class="btn ghost" data-act="gsignout">'+t2('تسجيل خروج','Sign out')+'</button>';
+  if(G_LAST_ERR) out += '<div class="hint" style="color:#E5484D;font-size:12px;margin-top:6px">'+esc(t2('آخر مشكلة: ','Last error: ')+G_LAST_ERR)+'</div>';
   out += '<button class="btn ghost" data-act="wipe" style="color:#E5484D">'+t2('امسح كل الداتا وابدأ من الأول','Erase all data and start over')+'</button>';
   out += '</section>';
 
@@ -1920,7 +1929,8 @@ document.addEventListener('click', function(e){
     return;
   }
   if(act === 'gsignin'){ e.preventDefault(); driveSignIn(); return; }
-  if(act === 'gsave2'){ e.preventDefault(); if(!G_TOKEN){ toast(t2('سجّل دخول الأول','Sign in first')); return; } setSync(t2('بيحفظ…','Saving…')); driveSaveNow(); return; }
+  if(act === 'gsignout'){ e.preventDefault(); driveSignOut(); return; }
+  if(act === 'gsave2'){ e.preventDefault(); if(!gSignedIn()){ toast(t2('سجّل دخول الأول','Sign in first')); return; } setSync(t2('بيحفظ…','Saving…')); driveSaveNow({manual:true}); return; }
   if(act === 'grestore'){ e.preventDefault(); driveRestore(); return; }
   if(act === 'backup'){
     var box = $('#bkBox'); if(!box) return;
@@ -2026,7 +2036,7 @@ function boot(){
   var hs = (location.hash||'').replace('#','');
   if(hs === 'progress' || hs === 'settings' || hs === 'today' || hs === 'food' || hs === 'gym') tab = hs;
   S = ensureShape2(loadLocal() || defaults());
-  syncTxt = HAS_GAS ? 'بيحمّل…' : 'محفوظ على الجهاز';
+  syncTxt = HAS_GAS ? 'بيحمّل…' : (gSignedIn() ? t2('متصل بـ Drive','Connected to Drive') : t2('محفوظ على الجهاز','Saved on this device'));
   setSync(syncTxt);
   render();
   if(HAS_GAS){
@@ -2453,45 +2463,136 @@ function render(){
 var GOOGLE_CLIENT_ID = "560654752942-re127ej07ltrvvs0tejp30v66erlt2ev.apps.googleusercontent.com";
 /* ==== END SETUP ==== */
 
-var G_TOKEN = null;
-var G_FOLDER_ID = null;
-var G_FILE_ID = null;
-var G_SAVE_TIMER = null;
-try{ G_FOLDER_ID = localStorage.getItem('eh_drive_folder') || null; G_FILE_ID = localStorage.getItem('eh_drive_folder') ? (localStorage.getItem('eh_drive_file') || null) : null; }catch(e){}
+var G_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+var G_TOKEN = null, G_EXP = 0;                    /* token + when it stops working */
+var G_FOLDER_ID = null, G_FILE_ID = null, G_SAVE_TIMER = null;
+var G_PENDING = false;                            /* an edit that has not reached Drive yet */
+var G_LAST_ERR = '';                              /* last Drive error, shown in Settings */
+try{
+  G_FOLDER_ID = localStorage.getItem('eh_drive_folder') || null;
+  G_FILE_ID = localStorage.getItem('eh_drive_file') || null;
+  var __tk = JSON.parse(localStorage.getItem('eh_g_tok') || 'null');
+  if(__tk && __tk.t && __tk.x > Date.now() + 60000){ G_TOKEN = __tk.t; G_EXP = __tk.x; }
+}catch(e){}
 
+function gSignedIn(){ return !!G_TOKEN && G_EXP > Date.now() + 30000; }
+function gStoreTok(){
+  try{
+    if(G_TOKEN) localStorage.setItem('eh_g_tok', JSON.stringify({ t:G_TOKEN, x:G_EXP }));
+    else localStorage.removeItem('eh_g_tok');
+  }catch(e){}
+}
+function gFlag(on){ try{ if(on) localStorage.setItem('eh_g_on','1'); else localStorage.removeItem('eh_g_on'); }catch(e){} }
+function gFlagOn(){ try{ return localStorage.getItem('eh_g_on') === '1'; }catch(e){ return false; } }
+function gNeedId(){ return (!GOOGLE_CLIENT_ID || String(GOOGLE_CLIENT_ID).indexOf('PASTE') === 0); }
 function gisReady(){ return (typeof google !== 'undefined') && google.accounts && google.accounts.oauth2; }
+function gAdopt(resp){
+  G_TOKEN = resp.access_token;
+  G_EXP = Date.now() + ((Number(resp.expires_in) || 3500) - 60) * 1000;
+  G_LAST_ERR = '';
+  gStoreTok(); gFlag(1);
+}
+function gMarkOut(reason){
+  G_TOKEN = null; G_EXP = 0;
+  gStoreTok();
+  if(reason) G_LAST_ERR = reason;
+  if(S) render();
+}
+function gErrMsg(status, bodyTxt){
+  var m = '';
+  try{ m = (JSON.parse(bodyTxt).error || {}).message || ''; }catch(e){ m = String(bodyTxt || '').slice(0, 90); }
+  return 'HTTP ' + status + (m ? ' · ' + m : '');
+}
+function gFail(r){
+  return r.text().then(function(b){
+    var msg = gErrMsg(r.status, b);
+    G_LAST_ERR = msg;
+    throw new Error('drive-' + r.status + ' ' + msg);
+  });
+}
+function gCheck(r){
+  if(r.status === 401){ gMarkOut('HTTP 401'); toast(t2('سجّل دخول تاني','Sign in again')); throw new Error('drive-401'); }
+  if(!r.ok) return gFail(r);
+  return r;
+}
+
 function driveSignIn(){
-  if(GOOGLE_CLIENT_ID === "PASTE_CLIENT_ID_HERE" || !GOOGLE_CLIENT_ID){ toast(t2('لسه محتاج الـ Client ID يتحط في الكود الأول','Client ID is not set in the code yet')); return; }
-  if(G_TOKEN){ toast(t2('إنت مسجل دخول بالفعل','Already signed in')); return; }
+  if(gNeedId()){ toast(t2('لسه محتاج الـ Client ID يتحط في الكود الأول','Client ID is not set in the code yet')); return; }
   if(!gisReady()){ toast(t2('جوجل لسه بتحمّل، جرب تاني بعد ثانية','Google is still loading, try again in a second')); return; }
+  if(gSignedIn()){ toast(t2('إنت مسجل دخول بالفعل','Already signed in')); return; }
   try{
     var tc = google.accounts.oauth2.initTokenClient({
       client_id: GOOGLE_CLIENT_ID,
-      scope: 'https://www.googleapis.com/auth/drive.file',
+      scope: G_SCOPE,
       callback: function(resp){
         if(resp && resp.access_token){
-          G_TOKEN = resp.access_token;
+          gAdopt(resp);
           toast(t2('تم تسجيل الدخول','Signed in'));
-          render();
-          driveSaveNow();
+          if(S) render();
+          if(G_PENDING) driveSaveNow();
         } else {
+          gMarkOut(resp && resp.error ? String(resp.error) : '');
           toast(t2('تسجيل الدخول ما تمش','Sign-in did not complete'));
         }
+      },
+      error_callback: function(err){
+        gMarkOut(err && err.type ? String(err.type) : '');
+        toast(t2('تسجيل الدخول ما تمش','Sign-in did not complete'));
       }
     });
     tc.requestAccessToken();
   }catch(err){ toast(t2('تسجيل الدخول ما تمش','Sign-in did not complete')); }
 }
+function gSilent(){
+  if(gNeedId() || !gisReady() || gSignedIn()) return;
+  try{
+    var tc = google.accounts.oauth2.initTokenClient({
+      client_id: GOOGLE_CLIENT_ID,
+      scope: G_SCOPE,
+      prompt: '',
+      callback: function(resp){
+        if(resp && resp.access_token){
+          gAdopt(resp);
+          if(S) render();
+          if(G_PENDING) driveSaveNow();
+        } else {
+          gMarkOut(resp && resp.error ? String(resp.error) : '');
+        }
+      },
+      error_callback: function(err){ gMarkOut(err && err.type ? String(err.type) : ''); }
+    });
+    tc.requestAccessToken();
+  }catch(e){ gMarkOut(''); }
+}
+function driveSignOut(){
+  var tok = G_TOKEN;
+  G_PENDING = false;
+  gMarkOut('');
+  gFlag(0);
+  try{
+    if(tok && gisReady() && google.accounts.oauth2.revoke) google.accounts.oauth2.revoke(tok, function(){});
+  }catch(e){}
+  if(S) render();
+  toast(t2('اتسجل خروج','Signed out'));
+}
+/* on load: if this device was signed in before, try to get a fresh token quietly */
+(function gBootAuth(){
+  setTimeout(function(){
+    if(gSignedIn() || !gFlagOn()) return;
+    var n = 0;
+    var iv = setInterval(function(){
+      n++;
+      if(gSignedIn() || !gFlagOn()){ clearInterval(iv); return; }
+      if(gisReady()){ clearInterval(iv); gSilent(); return; }
+      if(n > 24) clearInterval(iv);
+    }, 500);
+  }, 300);
+})();
+
 function gapi(path, opts){
   opts = opts || {};
   opts.headers = Object.assign({ 'Authorization': 'Bearer ' + G_TOKEN }, opts.headers || {});
-  return fetch('https://www.googleapis.com/drive/v3' + path, opts).then(function(r){
-    if(r.status === 401 || r.status === 403){
-      if(r.status === 401){ G_TOKEN = null; render(); toast(t2('سجّل دخول تاني','Sign in again')); }
-      throw new Error('drive-' + r.status);
-    }
-    return r;
-  });
+  return fetch('https://www.googleapis.com/drive/v3' + path, opts).then(gCheck);
 }
 function driveEnsureFolder(){
   if(G_FOLDER_ID) return Promise.resolve(G_FOLDER_ID);
@@ -2505,12 +2606,10 @@ function driveEnsureFolder(){
     });
 }
 function driveWriteBody(fid, body){
+  var H = { 'Authorization':'Bearer ' + G_TOKEN, 'Content-Type':'application/json' };
   if(G_FILE_ID){
-    return fetch('https://www.googleapis.com/upload/drive/v3/files/' + G_FILE_ID + '?uploadType=media', {
-      method:'PATCH',
-      headers:{ 'Authorization':'Bearer ' + G_TOKEN, 'Content-Type':'application/json' },
-      body: body
-    }).then(function(r){ if(r.status === 401){ G_TOKEN = null; render(); throw new Error('drive-401'); } return r; });
+    return fetch('https://www.googleapis.com/upload/drive/v3/files/' + G_FILE_ID + '?uploadType=media', { method:'PATCH', headers:H, body: body })
+      .then(gCheck);
   }
   return gapi("/files?q=" + encodeURIComponent("name='state.json' and '" + fid + "' in parents and trashed=false") + "&fields=files(id)&orderBy=modifiedTime+desc&pageSize=1")
     .then(function(r){ return r.json(); })
@@ -2518,11 +2617,8 @@ function driveWriteBody(fid, body){
       if(j.files && j.files.length){
         G_FILE_ID = j.files[0].id;
         try{ localStorage.setItem('eh_drive_file', G_FILE_ID); }catch(e){}
-        return fetch('https://www.googleapis.com/upload/drive/v3/files/' + G_FILE_ID + '?uploadType=media', {
-          method:'PATCH',
-          headers:{ 'Authorization':'Bearer ' + G_TOKEN, 'Content-Type':'application/json' },
-          body: body
-        });
+        return fetch('https://www.googleapis.com/upload/drive/v3/files/' + G_FILE_ID + '?uploadType=media', { method:'PATCH', headers:H, body: body })
+          .then(gCheck);
       }
       var meta = { name:'state.json', parents:[fid], mimeType:'application/json' };
       var boundary = 'ehb' + Date.now();
@@ -2532,20 +2628,46 @@ function driveWriteBody(fid, body){
         method:'POST',
         headers:{ 'Authorization':'Bearer ' + G_TOKEN, 'Content-Type':'multipart/related; boundary=' + boundary },
         body: mp
-      }).then(function(r){ return r.json(); })
+      })
+        .then(gCheck)
+        .then(function(r){ return r.json(); })
         .then(function(f){ if(f && f.id){ G_FILE_ID = f.id; try{ localStorage.setItem('eh_drive_file', G_FILE_ID); }catch(e){} } });
     });
 }
-function driveSaveNow(){
-  if(!G_TOKEN) return Promise.resolve();
+function driveSaveNow(opts){
+  opts = opts || {};
+  var manual = !!opts.manual;
+  if(!gSignedIn()){
+    G_PENDING = manual;   /* only an explicit Save waits for sign-in, so a stale device never pushes by itself */
+    if(manual) toast(t2('سجّل دخول الأول','Sign in first'));
+    return Promise.resolve();
+  }
   var body = JSON.stringify(S);
+  G_PENDING = true;
+  setSync(t2('بيحفظ…','Saving…'));
   return driveEnsureFolder()
     .then(function(fid){ return driveWriteBody(fid, body); })
-    .then(function(){ setSync(t2('محفوظ على Drive','Saved to Drive')); })
-    .catch(function(err){ if(String(err).indexOf('drive-401') < 0) setSync(t2('مش متزامن','Not synced')); });
+    .then(function(){
+      G_PENDING = false; G_LAST_ERR = '';
+      setSync(t2('محفوظ على Drive','Saved to Drive'));
+      if(manual) toast(t2('اتحفظ على Drive ✓','Saved to Drive ✓'));
+    })
+    .catch(function(err){
+      var s = String((err && err.message) || err || '');
+      G_PENDING = true;
+      if(s.indexOf('drive-401') === 0){
+        setSync(t2('محتاج تسجيل دخول','Needs sign-in'));
+        if(manual) toast(t2('سجّل دخول تاني وبعدها احفظ','Sign in again, then save'));
+      } else {
+        if(!G_LAST_ERR) G_LAST_ERR = s.slice(0, 90);
+        setSync(t2('مش متزامن','Not synced'));
+        if(manual) toast(t2('مشكلة في الحفظ: ','Save failed: ') + G_LAST_ERR.slice(0, 90));
+        if(S) render();
+      }
+    });
 }
 function driveRestore(){
-  if(!G_TOKEN){ toast(t2('سجّل دخول الأول','Sign in first')); return; }
+  if(!gSignedIn()){ toast(t2('سجّل دخول الأول','Sign in first')); return; }
   toast(t2('بيحمّل من Drive…','Loading from Drive…'));
   driveEnsureFolder()
     .then(function(fid){
@@ -2562,11 +2684,22 @@ function driveRestore(){
       if(!data) return;
       S = ensureShape2(data);
       saveLocal();
+      G_PENDING = false;              /* a restore is not an edit: nothing to push back */
       render();
       toast(t2('اترجعت من Drive','Restored from Drive'));
     })
-    .catch(function(err){ toast(t2('حصلت مشكلة في الاسترجاع','Restore failed')); });
+    .catch(function(err){
+      var s = String((err && err.message) || err || '');
+      toast(t2('حصلت مشكلة في الاسترجاع','Restore failed') + (s.indexOf('drive-401') === 0 ? '' : ': ' + (G_LAST_ERR || s).slice(0, 70)));
+    });
 }
+/* a save that is still waiting when the app goes to the background must go out now */
+document.addEventListener('visibilitychange', function(){
+  if(document.visibilityState === 'hidden' && G_PENDING && gSignedIn()){ clearTimeout(G_SAVE_TIMER); driveSaveNow(); }
+});
+window.addEventListener('pagehide', function(){
+  if(G_PENDING && gSignedIn()){ clearTimeout(G_SAVE_TIMER); driveSaveNow(); }
+});
 
 /* ---- static web: build a .ics reminders file on device ---- */
 function makeIcsUrl(){
@@ -3609,7 +3742,7 @@ function restoreBackDay(){
 function tierIdx(n){ var ix=0; for(var i=0;i<TIERS.length;i++){ if(n>=TIERS[i].at) ix=i; } return ix; }
 function streakCard(){
   var bs=bigStreak(), n=bs.n, high=parseInt(S.stkHigh||0,10);
-  if(n>high){ S.stkHigh=n; high=n; persist(); }
+  if(n>high){ S.stkHigh=n; high=n; saveLocal(); }
   var lost = (n===0 && high>0);
   var ti=tierIdx(n), t=TIERS[ti], nt=null;
   for(var i=0;i<TIERS.length;i++){ if(TIERS[i].at>n){ nt=TIERS[i]; break; } }
