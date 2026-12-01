@@ -1213,6 +1213,9 @@ body{padding-top:calc(8px + env(safe-area-inset-top))}
 .mini{background:none;border:0;color:inherit;opacity:.5;font-size:13px;padding:2px 5px;cursor:pointer}
 .mini.warn{color:#E5484D;opacity:1;font-weight:800}
 .set.dragging{opacity:.95;position:relative;z-index:6;box-shadow:0 6px 24px rgba(0,0,0,.35);border-radius:12px}
+.hrowt{cursor:pointer;-webkit-tap-highlight-color:transparent}
+.hrowt:active{opacity:.72}
+.hname2{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13.5px;color:inherit;opacity:.95}
 </style>
 </head>
 <body>
@@ -1733,7 +1736,7 @@ function viewSettings(){
     if(!hs.length) return;
     out += '<div class="grp"><div class="sec-t">'+esc(s.name)+'</div>';
     hs.forEach(function(h){
-      out += '<div class="set" data-hid="'+h.id+'"><span class="grip" data-grip="'+h.id+'">≡</span><input class="inp" data-name="'+h.id+'" value="'+esc(h.name)+'" aria-label="اسم العادة">'+
+      out += '<div class="set hrowt" data-hid="'+h.id+'" data-act="hedit" data-id="'+h.id+'"><span class="grip" data-grip="'+h.id+'">≡</span><span class="hname2">'+esc(h.name)+'</span>'+
         (h.type==='count' ? '<input class="inp tg" data-target="'+h.id+'" inputmode="numeric" value="'+(h.target||1)+'"><span class="tu">'+esc(h.unit||'')+'</span>' : '')+
         (h.type==='note' ? '' : '<input class="tm'+(h.rem?'':' empty')+'" type="time" data-rem="'+h.id+'" value="'+esc(h.rem||'')+'">')+
         '<button class="del" data-act="del" data-id="'+h.id+'" aria-label="حذف">×</button></div>';
@@ -1860,7 +1863,7 @@ document.addEventListener('click', function(e){
   if(act === 'finc' || act === 'fdec'){ chgQty(el.getAttribute('data-m'), +el.getAttribute('data-i'), act === 'finc' ? 1 : -1); return; }
   if(act === 'fdel'){ delFood(el.getAttribute('data-m'), +el.getAttribute('data-i')); return; }
   if(act === 'cadd'){ addCustom(); return; }
-  if(act === 'tab'){ closeSheet(); tab = id; try{ history.replaceState(null,'','#'+id); }catch(err){} window.scrollTo(0,0); render(); return; }
+  if(act === 'tab'){ closeSheet(); tab = id; clearHash(); window.scrollTo(0,0); render(); return; }
   if(act === 'toggle'){ var h = S.habits.filter(function(x){return x.id===id;})[0]; if(h) toggle(h); return; }
   if(act === 'inc' || act === 'dec'){ var h2 = S.habits.filter(function(x){return x.id===id;})[0]; if(h2) bump(h2, act==='inc'?1:-1); return; }
   if(act === 'sec'){ mutate(function(S){ S.sections[id] = S.sections[id] ? 0 : 1; }); return; }
@@ -1883,10 +1886,12 @@ document.addEventListener('click', function(e){
     toast(t2('اتشالت','Removed')); return;
   }
   if(act === 'addh'){
+    e.preventDefault();
     var nm = ($('#newHabit')||{}).value || '', sc = ($('#newSec')||{}).value || 'worship';
-    if(!nm.trim()){ toast('اكتب اسم العادة'); return; }
-    mutate(function(S){ var nh={id:uid(), sec:sc, name:nm.trim(), type:'check', rem:''}; var pm=(S.posMem||{})[nh.name]; if(typeof pm==='number' && pm>=0 && pm<=S.habits.length){ S.habits.splice(pm,0,nh); } else { S.habits.push(nh); } S.sections[sc] = 1; });
-    toast('اتضافت'); return;
+    hsInit(null); HS.name = nm.trim(); HS.sec = sc;
+    var oldS = document.getElementById('hsheet'); if(oldS) oldS.remove();
+    document.body.insertAdjacentHTML('beforeend', habitSheetHTML());
+    return;
   }
   if(act === 'addq'){
     var qn = ($('#newQuit')||{}).value || '';
@@ -2032,9 +2037,18 @@ function autoResync(){
 }
 
 /* ---------- boot ---------- */
+/* The app always opens on Today: no tab is ever kept in the URL, so iOS
+   restoring the last URL (or a stale '#settings') cannot bring back Settings.
+   Screenshot deep links are read once into BOOT_HASH, the URL is cleaned
+   straight away, and the link is acted on afterwards. */
+var BOOT_HASH = (location.hash || '').replace('#','');
+function clearHash(){
+  try{ history.replaceState(null, '', location.pathname + location.search); }catch(err){}
+}
 function boot(){
-  var hs = (location.hash||'').replace('#','');
-  if(hs === 'progress' || hs === 'settings' || hs === 'today' || hs === 'food' || hs === 'gym') tab = hs;
+  BOOT_HASH = (location.hash || '').replace('#','');
+  tab = 'today';
+  clearHash();
   S = ensureShape2(loadLocal() || defaults());
   syncTxt = HAS_GAS ? 'بيحمّل…' : (gSignedIn() ? t2('متصل بـ Drive','Connected to Drive') : t2('محفوظ على الجهاز','Saved on this device'));
   setSync(syncTxt);
@@ -2730,13 +2744,21 @@ function makeIcsUrl(){
 
 /* ---- new habit sheet ---- */
 var HS = null;
-function hsInit(){
-  HS = {name:'', sec:'worship', type:'check', target:2, unit:'ساعة', days:[0,1,2,3,4,5,6], rem:'07:00', remOn:false};
+function hsInit(editId){
+  var h = editId ? habById(editId) : null;
+  if(h){
+    HS = { editId:h.id, name:h.name||'', sec:h.sec||'worship', type:h.type||'check',
+           target:h.target||2, unit:h.unit||'ساعة',
+           days:(h.days && h.days.length ? h.days.slice() : [0,1,2,3,4,5,6]),
+           rem:h.rem||'07:00', remOn:!!h.rem };
+  } else {
+    HS = { editId:null, name:'', sec:'worship', type:'check', target:2, unit:'ساعة', days:[0,1,2,3,4,5,6], rem:'07:00', remOn:false };
+  }
 }
 function habitSheetHTML(){
   var secs = SECTIONS.filter(function(s){ return s.id !== 'quit'; });
   var out = '<div class="sheet" id="hsheet"><div class="hback" data-act="hclose"></div><div class="sheet-in">'
-    + '<div class="sheet-h"><b>عادة جديدة</b><button data-act="hclose">إلغاء</button></div>'
+    + '<div class="sheet-h"><b>'+(HS.editId ? 'تعديل العادة' : 'عادة جديدة')+'</b><button data-act="hclose">إلغاء</button></div>'
     + '<div class="fl">اسم العادة</div>'
     + '<input class="inp" id="hName" placeholder="مثلاً: تمرين الصبح" value="'+esc(HS.name)+'">'
     + '<div class="fl">القسم</div><div class="chips">';
@@ -2767,8 +2789,8 @@ function habitSheetHTML(){
     + '</div></div>';
   return out;
 }
-function openHabitSheet(){
-  hsInit();
+function openHabitSheet(editId){
+  hsInit(editId);
   var old = document.getElementById('hsheet'); if(old) old.remove();
   document.body.insertAdjacentHTML('beforeend', habitSheetHTML());
 }
@@ -2791,10 +2813,30 @@ function saveHabitSheet(){
   var nm = document.getElementById('hName'); if(nm) HS.name = nm.value;
   var name = (HS.name||'').trim();
   if(!name){ toast('اكتب اسم العادة'); return; }
+  var sec = HS.sec, editId = HS.editId;
+  if(editId){
+    mutate(function(S){
+      S.habits.forEach(function(x){
+        if(x.id !== editId) return;
+        x.name = name;
+        x.sec = sec;
+        x.type = HS.type;
+        if(HS.type === 'count'){ x.target = Math.max(1, HS.target||1); x.unit = HS.unit||''; }
+        else { delete x.target; delete x.unit; }
+        x.rem = HS.remOn ? (HS.rem||'07:00') : '';
+        if(HS.days.length >= 7) delete x.days;
+        else if(HS.days.length) x.days = HS.days.slice();
+        else delete x.days;
+      });
+      S.sections[sec] = 1;
+    });
+    closeHabitSheet();
+    toast(t2('التعديلات اتحفظت','Changes saved'));
+    return;
+  }
   var h = {id:uid(), sec:HS.sec, name:name, type:HS.type, rem:HS.remOn ? (HS.rem||'07:00') : ''};
   if(HS.type === 'count'){ h.target = Math.max(1, HS.target||1); h.unit = HS.unit||''; }
   if(HS.days.length) h.days = HS.days.slice();
-  var sec = HS.sec;
   mutate(function(S){
     S.habits.push(h);
     S.sections[sec] = 1;
@@ -2870,6 +2912,12 @@ document.addEventListener('click', function(e){
   if(!el) return;
   var a = el.getAttribute('data-act'), id = el.getAttribute('data-id');
   if(!a) return;
+  if(a === 'hedit'){
+    var tg0 = e.target;
+    if(tg0 && tg0.closest && (tg0.closest('input') || tg0.closest('select') || tg0.closest('button') || tg0.closest('[data-grip]'))) return;
+    if(window.__drgJust && (Date.now() - window.__drgJust) < 600) return;
+    e.preventDefault(); openHabitSheet(id); return;
+  }
   if(a === 'hclose'){ e.preventDefault(); closeHabitSheet(); return; }
   if(a === 'hsec'){ e.preventDefault(); hsPatch('sec', id); return; }
   if(a === 'htype'){ e.preventDefault(); hsPatch('type', id); return; }
@@ -2929,7 +2977,7 @@ document.addEventListener('click', function(e){
 
 /* hash deep links for screenshots */
 setTimeout(function(){
-  var hs = (location.hash || '').replace('#','');
+  var hs = BOOT_HASH;
   if(hs === 'newhabit'){ tab = 'today'; render(); openHabitSheet(); }
   if(hs === 'gymadd'){ tab = 'gym'; render(); openGymSheet(); }
 }, 150);
@@ -3567,7 +3615,7 @@ function habitSheetHTML(){
   var secs=SECTIONS.filter(function(s){ return s.id!=='quit'; });
   var out='<div class="sheet" id="hsheet"><div class="hback" data-act="hclose"></div><div class="sheet-in">'
     + '<div class="sheet-grab"></div>'
-    + '<div class="sheet-h"><b>'+t2('عادة جديدة','New habit')+'</b><button data-act="hclose">'+t2('إلغاء','Cancel')+'</button></div>'
+    + '<div class="sheet-h"><b>'+(HS.editId ? t2('تعديل العادة','Edit habit') : t2('عادة جديدة','New habit'))+'</b><button data-act="hclose">'+t2('إلغاء','Cancel')+'</button></div>'
     + '<input class="inp2" id="hName" placeholder="'+t2('مثلاً: تمرين الصبح','e.g. Morning workout')+'" value="'+esc(HS.name)+'">'
     + '<div class="fl2">'+t2('القسم','Section')+'</div><div class="icchips">';
   secs.forEach(function(s){
@@ -3672,7 +3720,7 @@ var __renderE = render;
 render = function(){ __renderE(); syncTop(); };
 setTimeout(function(){
   syncTop();
-  var hs=(location.hash||'').replace('#','');
+  var hs = BOOT_HASH; BOOT_HASH = '';
   if(hs==='focus'){ tab='gym'; render(); openFocus(0); }
   if(hs==='food'){ tab='food'; render(); }
 }, 260);
@@ -3827,6 +3875,7 @@ function __drgCommit(){
   d.row.style.transform = ''; d.row.classList.remove('dragging');
   var rows = d.rows, from = rows.indexOf(d.row), to = d.target;
   if(to < 0 || to === from) return;
+  window.__drgJust = Date.now();   /* a drag must not count as a tap on the row */
   var ids = rows.map(function(r){ return r.getAttribute('data-hid'); });
   var moved = ids.splice(from,1)[0]; ids.splice(to,0,moved);
   mutate(function(S){
